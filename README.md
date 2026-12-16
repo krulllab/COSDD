@@ -5,19 +5,6 @@ The denoiser is trained using only noisy images, i.e. the data that is to be den
 
 <img src="./resources/matrix.png" alt="The same image with four kinds of noise: additive white Gaussian, Poisson, row-correlated, and signal-dependent row-correlated (common microscopy noise, the focus of this work), next to the clean signal.">
 
-<!-- > [!IMPORTANT]
-> **New: the discretised noise model, for dark images.**
-> COSDD's default Gaussian noise model treats intensities as continuous, and gives distorted, blurred output on dark images, which have only a few distinct integer values and many pixels at zero.
-> The discretised noise model gives every integer intensity its own probability instead, and makes a big difference for dark data.
-> It is one line in your training config:
->
-> ```yaml
-> hyper-parameters:
->   discretised: true
-> ```
->
-> [When and how to use it](#the-discretised-noise-model-for-dark-images) · [Paper](#papers-and-citation) -->
-
 ## Quickstart
 
 You need an NVIDIA GPU with CUDA and Python 3.12 or newer.
@@ -373,7 +360,7 @@ To reproduce results from this paper, check out https://github.com/krulllab/Dire
 Benjamin Salmon<sup>1,2,†</sup> Claire Gizowski<sup>3</sup>, Oliver Hahn<sup>3</sup> and Jan Funke<sup>1,‡</sup><br>
 <sup>1</sup>Fondazione Human Technopole, <sup>2</sup>The University of Manchester, <sup>3</sup>Calico Life Sciences<br>
 <sup>†</sup>benjamin.salmon@fht.org, <sup>‡</sup>jan.funke@fht.org<br>
-To reproduce results from this paper, check out the LowCOSDD_reproducibility branch.
+To reproduce results from this paper, check out the lowcosdd branch.
 
 
 ```bibtex
