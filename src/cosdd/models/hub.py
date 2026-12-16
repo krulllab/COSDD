@@ -25,12 +25,28 @@ class Hub(pl.LightningModule):
         The mean of the training data. Used to normalise the data.
     data_std : torch.tensor, optional
         The standard deviation of the training data. Used to normalise the data.
+    data_min, data_max : torch.tensor, optional
+        The minimum and maximum raw intensity of the training data. Needed only
+        by a discretised AR decoder, whose support is the integers between them.
     n_grad_batches : int, optional
         The number of batches to accumulate gradients over before updating the
         weights.
     checkpointed : bool, optional
         Whether to use activation checkpointing in the forward pass.
+    free_bits : float, optional
+        Minimum KL divergence per pixel for the first `FREE_BITS_STEPS`
+        optimiser steps, to avoid posterior collapse early in training. 0
+        disables it.
+    lr_warmup_steps : int, optional
+        Optimiser steps over which every learning rate ramps linearly up to its
+        full value. Plateau schedulers and early stopping wait until it ends.
+        0 disables the warm-up.
+    lr : float, optional
+        Learning rate of every optimiser (Adamax).
     """
+
+    # Optimiser steps that free bits are applied for. Empirically enough to avoid posterior collapse.
+    FREE_BITS_STEPS = 1000
 
     def __init__(
         self,
@@ -40,8 +56,13 @@ class Hub(pl.LightningModule):
         direct_denoiser=None,
         data_mean=torch.tensor(0),
         data_std=torch.tensor(1),
+        data_min=None,
+        data_max=None,
         n_grad_batches=1,
         checkpointed=True,
+        free_bits=0.0,
+        lr_warmup_steps=0,
+        lr=0.002,
     ):
         self.save_hyperparameters(
             ignore=["vae", "ar_decoder", "s_decoder", "direct_denoiser"]
@@ -54,7 +75,17 @@ class Hub(pl.LightningModule):
         self.direct_denoiser = direct_denoiser
         self.register_buffer("data_mean", data_mean)
         self.register_buffer("data_std", data_std)
+        # Restored from the hyperparameters rather than the state dict, so that
+        # checkpoints from before these existed still load. NaN when not given.
+        as_bound = lambda v: torch.as_tensor(float("nan") if v is None else v, dtype=torch.float32)
+        self.register_buffer("data_min", as_bound(data_min), persistent=False)
+        self.register_buffer("data_max", as_bound(data_max), persistent=False)
         self.n_grad_batches = n_grad_batches
+        self.free_bits = float(free_bits)
+        self.lr_warmup_steps = lr_warmup_steps
+        self.lr = lr
+        # Saved, so that a resumed training run continues its warm-up where it stopped
+        self.register_buffer("n_optimizer_steps", torch.tensor(0, dtype=torch.long))
 
         if hasattr(vae, "checkpointed"):
             vae.checkpointed = checkpointed
@@ -69,6 +100,26 @@ class Hub(pl.LightningModule):
         self.automatic_optimization = False
 
         self.direct_pred = False  # Whether to use direct denoiser for prediction
+
+    def on_load_checkpoint(self, checkpoint):
+        # Checkpoints from before the step count was stored. Resuming
+        # training from one starts the learning-rate warm-up again.
+        checkpoint["state_dict"].setdefault("n_optimizer_steps", torch.tensor(0, dtype=torch.long))
+
+    def bounds(self):
+        """The data's bounds, as a discretised AR decoder needs them: min and max in
+        normalised units, and the number of integer intensity levels from min to max.
+        Empty for a continuous AR decoder."""
+        if not getattr(self.ar_decoder, "discretised", False):
+            return {}
+        assert torch.isfinite(self.data_min) and torch.isfinite(self.data_max), (
+            "A discretised noise model needs the data's min and max (Hub `data_min` and `data_max`)."
+        )
+        return dict(
+            data_min=(self.data_min - self.data_mean) / self.data_std,
+            data_max=(self.data_max - self.data_mean) / self.data_std,
+            num_vals=self.data_max - self.data_min + 1,
+        )
 
     def vae_forward(self, x):
         vae_out = self.vae(x)
@@ -92,7 +143,7 @@ class Hub(pl.LightningModule):
         return s_direct
 
     def get_optimizer_scheduler(self, params):
-        optimizer = optim.Adamax(params)
+        optimizer = optim.Adamax(params, lr=self.lr)
         scheduler = optim.lr_scheduler.ReduceLROnPlateau(
             optimizer, factor=0.1, patience=25
         )
@@ -114,9 +165,10 @@ class Hub(pl.LightningModule):
 
         if self.direct_denoiser is not None:
             dd_params = self.direct_denoiser.parameters()
-            dd_optimizer, dd_scheduler = self.get_optimizer_scheduler(dd_params)
+            # The direct denoiser's target, the signal decoder's output, keeps
+            # moving, so its loss plateauing doesn't mean it should slow down
+            dd_optimizer, _ = self.get_optimizer_scheduler(dd_params)
             optimizers.append(dd_optimizer)
-            schedulers.append(dd_scheduler)
 
         return optimizers, schedulers
 
@@ -124,7 +176,9 @@ class Hub(pl.LightningModule):
         losses = {}
         kl_div = self.vae.kl_divergence(out["q_list"], out["p_list"])
         kl_div = kl_div / x.numel()
-        nll = -self.ar_decoder.loglikelihood(x, out["x_params"]).mean()
+        if self.free_bits > 0 and int(self.n_optimizer_steps) < self.FREE_BITS_STEPS:
+            kl_div = torch.clamp(kl_div, min=self.free_bits)
+        nll =-self.ar_decoder.loglikelihood(x, out["x_params"], **self.bounds()).mean()
         elbo = kl_div + nll
         losses["elbo"] = elbo
         losses["kl_div"] = kl_div
@@ -139,7 +193,25 @@ class Hub(pl.LightningModule):
         dd_loss = self.direct_denoiser.loss(s_hat.detach(), s_direct).mean()
         return dd_loss
 
+    def in_lr_warmup(self):
+        """Whether learning rates are still warming up. Schedules that monitor
+        validation losses (plateau LR reduction, early stopping) wait until it ends."""
+        return int(self.n_optimizer_steps) < self.lr_warmup_steps
+
+    def optimizer_step_with_warmup(self, optimizer):
+        """Steps `optimizer`, with its learning rates scaled during the warm-up."""
+        n_steps = int(self.n_optimizer_steps)
+        if n_steps <= self.lr_warmup_steps:
+            factor = min(1.0, (n_steps + 1) / max(self.lr_warmup_steps, 1))
+            for group in optimizer.optimizer.param_groups:
+                group.setdefault("warmup_base_lr", group["lr"])
+                group["lr"] = group["warmup_base_lr"] * factor
+        optimizer.step()
+        optimizer.zero_grad()
+
     def training_step(self, batch, batch_idx):
+        step = (batch_idx + 1) % self.n_grad_batches == 0
+        optimizers = self.optimizers()
         x = (batch - self.data_mean) / self.data_std
         vae_out = self.vae_forward(x)
         vae_losses = self.vae_loss(x, vae_out)
@@ -147,41 +219,37 @@ class Hub(pl.LightningModule):
         self.log("elbo/train", vae_losses["elbo"], on_step=False, on_epoch=True)
         self.log("kl_div/train", vae_losses["kl_div"], on_step=False, on_epoch=True)
         self.log("nll/train", vae_losses["nll"], on_step=False, on_epoch=True)
-        if (batch_idx + 1) % self.n_grad_batches == 0:
-            optimizer = self.optimizers()[0]
-            optimizer.step()
-            optimizer.zero_grad()
+        if step:
+            self.optimizer_step_with_warmup(optimizers[0])
 
         s_hat = self.s_decoder_forward(vae_out["s_code"])
         sd_loss = self.s_decoder_loss(x, s_hat)
         self.manual_backward(sd_loss)
         self.log("sd_loss/train", sd_loss, on_step=False, on_epoch=True)
-        if (batch_idx + 1) % self.n_grad_batches == 0:
-            optimizer = self.optimizers()[1]
-            optimizer.step()
-            optimizer.zero_grad()
+        if step:
+            self.optimizer_step_with_warmup(optimizers[1])
 
         if self.direct_denoiser is not None:
             s_direct = self.direct_denoiser_forward(x)
             dd_loss = self.direct_denoiser_loss(s_hat, s_direct)
             self.manual_backward(dd_loss)
             self.log("dd_loss/train", dd_loss, on_step=False, on_epoch=True)
-            if (batch_idx + 1) % self.n_grad_batches == 0:
-                optimizer = self.optimizers()[2]
-                optimizer.step()
-                optimizer.zero_grad()
+            if step:
+                self.optimizer_step_with_warmup(optimizers[2])
+        if step:
+            self.n_optimizer_steps += 1
 
     def on_train_epoch_end(self):
+        if self.in_lr_warmup():
+            # Validation losses during the warm-up would set the plateau schedulers'
+            # best values and patience counts before the learning rate is at its full value
+            return
         schedulers = self.lr_schedulers()
         vae_scheduler = schedulers[0]
         vae_scheduler.step(self.trainer.callback_metrics["elbo/val"])
 
         sd_scheduler = schedulers[1]
         sd_scheduler.step(self.trainer.callback_metrics["sd_loss/val"])
-
-        if self.direct_denoiser is not None:  # and self.current_epoch > 50:
-            dd_scheduler = schedulers[2]
-            dd_scheduler.step(self.trainer.callback_metrics["dd_loss/val"])
 
     def log_image(self, img, img_name):
         normalised_img = (img - np.percentile(img, 1)) / (
@@ -248,8 +316,9 @@ class Hub(pl.LightningModule):
 
         if batch_idx == 0:
             idx = random.randint(0, x.shape[0] - 1)
-            vae_out = self.vae_forward(x[idx : idx + 1].repeat_interleave(10, 0))
-            s_hat = self.s_decoder_forward(vae_out["s_code"])
+            # Only the latent code is needed, not the AR decoder's output
+            s_code = self.vae(x[idx : idx + 1].repeat_interleave(10, 0))["s_code"]
+            s_hat = self.s_decoder_forward(s_code)
             mmse = torch.mean(s_hat, 0, keepdim=True)
             if self.direct_denoiser is not None:
                 s_direct = self.direct_denoiser_forward(x[idx : idx + 1])
@@ -285,7 +354,7 @@ class Hub(pl.LightningModule):
         s_code = self.vae.sample_from_prior(n_imgs)
         s = self.s_decoder(s_code)
         s = s * self.data_std + self.data_mean
-        x = self.ar_decoder.sample(s_code)
+        x = self.ar_decoder.sample(s_code, **self.bounds())
         x = x * self.data_std + self.data_mean
 
         return {"x": x, "s": s}
@@ -296,7 +365,7 @@ class Hub(pl.LightningModule):
         x = (x - self.data_mean) / self.data_std
         s_code = self.vae(x)["s_code"]
         s_hat = self.s_decoder(s_code)
-        x_hat = self.ar_decoder.sample(s_code)
+        x_hat = self.ar_decoder.sample(s_code, **self.bounds())
         s_hat = s_hat * self.data_std + self.data_mean
         x_hat = x_hat * self.data_std + self.data_mean
 

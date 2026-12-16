@@ -399,6 +399,10 @@ class NormalStochasticBlock(nn.Module):
 
     """
 
+    # Added to both standard deviations so that one can't underflow to 0, which
+    # makes the KL's log(std) -inf and the KL NaN. Far below any useful std.
+    min_std = 1e-5
+
     def __init__(self, c_in, c_vars, c_out, kernel=3, transform_p_params=True, dimensions=2):
         super().__init__()
         assert kernel % 2 == 1
@@ -459,13 +463,13 @@ class NormalStochasticBlock(nn.Module):
 
         # Define p(z)
         p_mu, p_std_ = torch.chunk(p_params, dim=1, chunks=2)
-        p_std = nn.functional.softplus(p_std_)
+        p_std = nn.functional.softplus(p_std_) + self.min_std
 
         if q_params is not None:
             # Define q(z)
             q_params = self.conv_in_q(q_params)
             q_mu, q_std_ = torch.chunk(q_params, dim=1, chunks=2)
-            q_std = nn.functional.softplus(q_std_)
+            q_std = nn.functional.softplus(q_std_) + self.min_std
 
             # Sample from q(z)
             z = torch.empty(q_mu.shape, device=q_mu.device).normal_()
@@ -677,8 +681,6 @@ class ShiftedConv(nn.Module):
         self.register_buffer("kernel_mask", kernel_mask)
 
     def forward(self, x):
-        if not hasattr(self, "conv"):
-            self.lazy_dims_init(x)
         x = F.pad(x, self.padding)
         self.conv.conv.weight.data *= self.kernel_mask
         x = self.conv(x)

@@ -1,16 +1,27 @@
-model-name: "my_denoiser"
-use-direct-denoiser: True
+# COSDD prediction config. Run from the directory you trained in: cosdd-predict example-predict-config.yaml
+# Edit the lines marked <-- CHANGE for your data. The noise model is read from the saved training config.
+
+# The model-name from the training config; loaded from ./checkpoints/<model-name>/
+model-name: "my_denoiser"            # <-- CHANGE
+
+# true: fast single pass (needs use-direct-denoiser: true in training). false: average n-samples samples
+use-direct-denoiser: true
+# n-samples: 100                     # Only used if use-direct-denoiser is false
+
 data:
-  save-path: "./data"
-  paths: "./data"
-  patterns: "*.tif"
-  axes: "SYX"
-  number-dimensions: 2
-  # Set a patch size if raw images are all different shapes
+  # Results go in <save-path>/denoised-<YY-MM-DD_HH-MM-SS>/, as 32-bit float tifs
+  save-path: "./results"             # <-- CHANGE
+  # A directory of tifs to denoise, or glob patterns, e.g. "data/test/*"
+  predict-dir: "../data/actin"       # <-- CHANGE
+  axes: "SYX"                        # <-- CHANGE: axes of each tif as stored
+  number-dimensions: 2               # Use the value from training
+  # Even tile size, e.g. [256, 256], to denoise large images in tiles and save GPU memory (null: whole)
   patch-size: null
-  clip-outliers: False
+  clip-outliers: false               # Use the value from training
+
 predict-parameters:
-  batch-size: 1
+  batch-size: 1                      # Images (or tiles) per forward pass
+
 memory:
-  precision: "32"
+  precision: "32"                    # Default "bf16-mixed"; with patch-size only 32, 16-mixed, bf16-mixed
   gpu: [0]

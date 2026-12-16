@@ -1,12 +1,6 @@
-import random
 from pathlib import Path
 from typing import Literal, Iterable
-from typing import Sequence, Tuple
-from joblib import Parallel, delayed
 
-from torchvision.transforms.v2 import Transform
-from pytorch_lightning import LightningDataModule
-import torch.nn.functional as F
 from tqdm import tqdm
 import torch
 import numpy as np
@@ -137,162 +131,6 @@ def autocorrelation(arr, max_lag=25):
     return ac
 
 
-class RandomCrop(Transform):
-    def __init__(
-        self,
-        size: Sequence[int],
-        pad_if_needed: bool = True,  # TODO: Could hide size errors
-        padding_value: float = 0.0,
-    ):
-        super().__init__()
-        self.size = tuple(size)
-        self.pad_if_needed = pad_if_needed
-        self.padding_value = padding_value
-
-    # -------------------------
-    # helpers
-    # -------------------------
-    def _spatial_shape(self, x: torch.Tensor) -> Tuple[int, ...]:
-        if x.ndim == len(self.size):
-            return tuple(x.shape)
-        elif x.ndim == len(self.size) + 1:
-            return tuple(x.shape[1:])
-        else:
-            raise ValueError(
-                f"Unsupported input shape {tuple(x.shape)} for crop size {self.size}"
-            )
-
-    def _pad_if_needed(self, x: torch.Tensor) -> torch.Tensor:
-        spatial = self._spatial_shape(x)
-        pad = []
-
-        for current, target in zip(reversed(spatial), reversed(self.size)):
-            if current < target:
-                total = target - current
-                before = total // 2
-                after = total - before
-            else:
-                before = after = 0
-            pad.extend([before, after])
-
-        if any(pad):
-            x = F.pad(x, pad, value=self.padding_value)
-
-        return x
-
-    # -------------------------
-    # v2 API
-    # -------------------------
-    def make_params(self, flat_inputs):
-        x = flat_inputs[0]
-
-        if self.pad_if_needed:
-            x = self._pad_if_needed(x)
-
-        spatial = self._spatial_shape(x)
-
-        offsets = []
-        for current, target in zip(spatial, self.size):
-            if current == target:
-                offsets.append(0)
-            else:
-                offsets.append(random.randint(0, current - target))
-
-        return {"offsets": tuple(offsets)}
-
-    def transform(self, x, params):
-        if not isinstance(x, torch.Tensor):
-            return x
-
-        if self.pad_if_needed:
-            x = self._pad_if_needed(x)
-
-        offsets = params["offsets"]
-
-        slices = []
-        if x.ndim == len(self.size) + 1:
-            slices.append(slice(None))  # channel dim
-
-        for offset, size in zip(offsets, self.size):
-            slices.append(slice(offset, offset + size))
-
-        return x[tuple(slices)]
-
-    def extra_repr(self):
-        return (
-            f"size={self.size}, "
-            f"pad_if_needed={self.pad_if_needed}, "
-            f"padding_value={self.padding_value}"
-        )
-
-
-class TrainDataset(torch.utils.data.Dataset):
-    def __init__(self, images, n_iters=1, transform=None):
-        self.images = images
-        self.n_images = len(images)
-        self.n_iters = n_iters
-        self.transform = transform
-
-    def __len__(self):
-        return self.n_images * self.n_iters
-
-    def __getitem__(self, idx):
-        idx = idx % self.n_images
-        image = self.images[idx]
-        if self.transform:
-            image = self.transform(image)
-        return image.to(torch.float32)
-
-
-class DataModule(LightningDataModule):
-    def __init__(
-        self,
-        low_snr,
-        batch_size=4,
-        rand_crop_size=(256, 256),
-        train_split=0.9,
-    ):
-        super().__init__()
-        self.low_snr = low_snr
-        self.batch_size = batch_size
-        self.rand_crop_size = rand_crop_size
-        self.train_split = train_split
-        self.n_iters = np.prod(low_snr[0].shape[1:]) // np.prod(rand_crop_size)
-
-    def setup(self, stage):
-        rand_crop = RandomCrop(self.rand_crop_size, pad_if_needed=True)  # TODO: could hide size errors
-        random.shuffle(self.low_snr)
-        train_set = self.low_snr[: int(len(self.low_snr) * self.train_split)]
-        val_set = self.low_snr[int(len(self.low_snr) * self.train_split) :]
-
-        self.train_set = TrainDataset(
-            train_set,
-            n_iters=self.n_iters,
-            transform=rand_crop,
-        )
-        self.val_set = TrainDataset(
-            val_set,
-            n_iters=self.n_iters,
-            transform=rand_crop,
-        )
-
-    def train_dataloader(self):
-        train_loader = torch.utils.data.DataLoader(
-            self.train_set,
-            batch_size=self.batch_size,
-            shuffle=True,
-        )
-        return train_loader
-
-    def val_dataloader(self):
-        val_loader = torch.utils.data.DataLoader(
-            self.val_set,
-            batch_size=self.batch_size,
-            shuffle=False,
-        )
-        return val_loader
-
-
 class PredictDataset(torch.utils.data.Dataset):
     def __init__(self, images):
         self.images = images
@@ -329,11 +167,12 @@ def get_defaults(config_dict, predict=False):
             "model-name": None,
             "continue-checkpoint": None,
             "data": {
-                "paths": None,
-                "patterns": None,
+                # Directories of tifs, one per acquisition session, or glob patterns of them
+                "train-dir": None,
+                # Held-out directories. If null, each training directory is split by training-split
+                "val-dir": None,
                 "axes": None,
                 "number-dimensions": 2,
-                "patch-size": None,
                 "clip-outliers": False,
             },
             "train-parameters": {
@@ -341,12 +180,19 @@ def get_defaults(config_dict, predict=False):
                 "number-grad-batches": 4,
                 "crop-size": [256, 256],
                 "training-split": 0.9,
+                # Crops of each image per epoch. null: image size // crop size
+                "rounds-per-epoch": None,
                 "max-epochs": 1000,
                 "max-time": "00:06:00:00",
                 "patience": 50,
                 "monte-carlo-kl": False,  # unused. For backwards compatibility
                 "use-direct-denoiser": True,
                 "direct-denoiser-loss": "MSE",
+                # Minimum KL per pixel for the first 1000 optimiser steps, against posterior collapse. 0: off
+                "free-bits": 0.0,
+                # Optimiser steps over which learning rates ramp up to their full value. 0: off
+                "lr-warmup-steps": 0,
+                "learning-rate": 0.002,
             },
             "hyper-parameters": {
                 "s-code-channels": 64,
@@ -360,17 +206,28 @@ def get_defaults(config_dict, predict=False):
                 "precision": "bf16-mixed",
                 "checkpointed": True,
                 "gpu": [0],
+                # Load all training data into memory instead of reading each crop from disk
+                "in-memory": False,
+                # DataLoader workers. null: one fewer than the CPUs, at most 8
+                "num-workers": None,
             },
         }
+        old_data_options = [o for o in ("paths", "patterns", "patch-size") if o in config_dict.get("data", {})]
+        if old_data_options:
+            raise ValueError(
+                f"`data: {', '.join(old_data_options)}` are no longer training options. Organise training "
+                "tifs as one directory per acquisition session and list them with `data: train-dir`, "
+                'e.g. train-dir: "data/train/*". Images larger than `crop-size` need no patching.'
+            )
     else:
         defaults = {
             "model-name": None,
             "n-samples": 100,
             "use-direct-denoiser": True,
             "data": {
-                "paths": None,
+                # Directories of tifs to denoise, or glob patterns of them, as for `train-dir`
+                "predict-dir": None,
                 "save-path": None,
-                "patterns": None,
                 "axes": None,
                 "number-dimensions": 2,
                 "patch-size": None,
@@ -400,12 +257,6 @@ def get_defaults(config_dict, predict=False):
             for subconfig in defaults[config]:
                 if subconfig not in config_dict[config].keys():
                     config_dict[config][subconfig] = defaults[config][subconfig]
-    if config_dict["data"]["patch-size"] is not None and predict == False:
-        for i, s in enumerate(config_dict["train-parameters"]["crop-size"]):
-            if s > config_dict["data"]["patch-size"][i]:
-                raise ValueError(
-                    f'Random crop size: {config_dict["train-parameters"]["crop-size"]} is larger than patch size: {config_dict["data"]["patch-size"]}'
-                )
     if not predict:
         if config_dict["train-parameters"]["crop-size"] is not None:
             if config_dict["data"]["number-dimensions"] != len(config_dict["train-parameters"]["crop-size"]):
@@ -603,6 +454,65 @@ def axes_check_and_normalize(axes, n_dimensions):
     return axes
 
 
+def find_data_files(paths: str | list, patterns: str | list = "*.tif"):
+    """Image files matching `patterns` in the directories `paths`.
+
+    Returns:
+        list: Paths to the files.
+        list: The files' paths relative to the directory they were found in.
+    """
+    if not isinstance(paths, list):
+        paths = [paths]
+    if not isinstance(patterns, list):
+        patterns = [patterns]
+    paths = sorted(Path(p) for p in paths)
+    files, file_names = [], []
+    for path in paths:
+        path.exists() or _raise(FileNotFoundError(f'"{path}" does not exist'))
+        if path.is_file():
+            raise NotADirectoryError(
+                f"{path} is a file. Use `patterns` to set file names."
+            )
+        for pattern in patterns:
+            for file in sorted(path.glob(pattern)):
+                files.append(file)
+                file_names.append(file.relative_to(path))
+    len(files) != 0 or _raise(FileNotFoundError("Could not find any images"))
+    return files, file_names
+
+
+def load_files(
+    files: list,
+    axes: str = "SYX",
+    n_dimensions: Literal[1, 2, 3] = 2,
+):
+    """Loads image files and converts them to pytorch [S, C, Z | Y | X].
+
+    Args:
+        files (list): Paths to the image files, all of the same file type.
+        axes (str): Semantics of axes of images as they are stored (assumed to be the same for all images).
+        n_dimensions (int): Desired spatial dimensions of images once loaded (1, 2 or 3). Eg can be used to treat T(ime) as a spatial or sample dimension.
+    Returns:
+        list: The images, each a tensor [C, Z | Y | X].
+        list: The sizes of the images before conversion to pytorch [S, C, Z | Y | X].
+    """
+    isinstance(n_dimensions, int) or _raise(
+        TypeError(f"n_dimensions must be int but is {type(n_dimensions)}")
+    )
+    1 <= n_dimensions <= 3 or _raise(
+        ValueError(f"n_dimensions must be 1, 2 or 3 but is {n_dimensions}")
+    )
+    axes = axes_check_and_normalize(axes, n_dimensions)
+    imread_fn = get_imread_fn(Path(files[0]).suffix)
+    images = [imread_fn(f) for f in tqdm(files, disable=len(files) == 1)]
+    original_sizes = [np.array(i.shape) for i in images]
+    images[0].ndim == len(axes) or _raise(
+        ValueError(f"Axes {axes} do not match shape of images: {images[0].shape}")
+    )
+    images = axes_to_SCZYX(images, axes, n_dimensions)
+    return images, original_sizes
+
+
 def load_data(
     paths: str | list,
     patterns: str | list = "*.tif",
@@ -613,65 +523,17 @@ def load_data(
     """Loads data from folders.
 
     Args:
-        paths (str | list): Directories containing subdirectories with image files.
+        paths (str | list): Directories containing image files.
         patterns (str | list): Glob-style pattern to match images.
         axes (str): Semantics of axes of images as they are stored (assumed to be the same for all images).
         n_dimensions (int): Desired spatial dimensions of images once loaded (1, 2 or 3). Eg can be used to treat T(ime) as a spatial or sample dimension.
-        dtype (np.dtype): Desired data type of loaded images.
+        return_file_names (bool): Whether to also return the files' paths relative to their directory.
     Returns:
-        torch.tensor: The image data.
+        list: The images, each a tensor [C, Z | Y | X].
         list: The sizes of the images before conversion to pytorch [S, C, Z | Y | X].
     """
-    if not isinstance(paths, list):
-        paths = [paths]
-    if not isinstance(patterns, list):
-        patterns = [patterns]
-    isinstance(n_dimensions, int) or _raise(
-        TypeError(f"n_dimensions must be int but is {type(n_dimensions)}")
-    )
-    1 <= n_dimensions <= 3 or _raise(
-        ValueError(f"n_dimensions must be 1, 2 or 3 but is {n_dimensions}")
-    )
-    axes = axes_check_and_normalize(axes, n_dimensions)
-    files = []
-    paths.sort()
-    for path in paths:
-        path = Path(path)
-        path.exists() or _raise(FileNotFoundError(f'"{path}" does not exist'))
-        if path.is_file():
-            raise NotADirectoryError(
-                f"{path} is a file. Use `patterns` to set file names."
-            )
-        for pattern in patterns:
-            full_paths = list(path.glob(pattern))
-            full_paths.sort()
-            files.extend(full_paths)
-    len(files) != 0 or _raise(FileNotFoundError("Could not find any images"))
-    file_type = Path(files[0]).suffix
-    imread_fn = get_imread_fn(file_type)
-    # paralleliser = Parallel(n_jobs=32)  # TODO: set for number of available cores
-    # images_and_names = paralleliser(
-    #     delayed(imread_fn)(f)
-    #     for f in tqdm(files)
-    # )
-    images_and_names = [(imread_fn(f), f) for f in tqdm(files)]
-    images = [i[0] for i in images_and_names]
-    files = [i[1] for i in images_and_names]
-    if return_file_names:
-        file_names = []
-        for file in files:
-            for path in paths:
-                if file.is_relative_to(path):
-                    file_names.append(file.relative_to(path))
-    # images = [imread_fn(f) for f in tqdm(files)]
-    original_sizes = []
-    for i in images:
-        original_size = np.array(i.shape)
-        original_sizes.append(original_size)
-    images[0].ndim == len(axes) or _raise(
-        ValueError(f"Axes {axes} do not match shape of images: {images[0].shape}")
-    )
-    images = axes_to_SCZYX(images, axes, n_dimensions)
+    files, file_names = find_data_files(paths, patterns)
+    images, original_sizes = load_files(files, axes, n_dimensions)
     if not return_file_names:
         return images, original_sizes
     else:

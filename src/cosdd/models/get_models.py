@@ -45,6 +45,7 @@ def get_models(config, n_channels):
         n_filters=64,
         n_layers=4,
         n_components=config["hyper-parameters"]["number-components"],
+        discretised=config["hyper-parameters"].get("discretised", False),
         dimensions=config["data"]["number-dimensions"],
     )
 

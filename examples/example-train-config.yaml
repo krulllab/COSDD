@@ -1,29 +1,46 @@
-model-name: "my_denoiser"
+# COSDD training config. Run from the examples/ directory: cosdd-train example-train-config.yaml
+# Edit the lines marked <-- CHANGE for your data. Commented-out lines show other options with their defaults.
+
+# Saved in ./checkpoints/<model-name>/ (re-using a name overwrites it); the prediction config uses this name
+model-name: "my_denoiser"            # <-- CHANGE
+
 data:
-  paths: "./data"
-  patterns: "*.tif"
-  axes: "SYX"
+  # A directory of tifs per acquisition session, or glob patterns, e.g. "data/train/*"
+  train-dir: "../data/actin"         # <-- CHANGE
+  # Held-out validation directories. null: hold out part of each train-dir (needs >= 2 images each)
+  val-dir: null
+  # Axes of each tif as stored: S, C, T, Z, Y, X. Check with tifffile.imread("file.tif").shape
+  axes: "SYX"                        # <-- CHANGE
+  # 2 for images, 3 to convolve over Z or T too (crop-size then needs 3 values)
   number-dimensions: 2
-  patch-size: null
-  clip-outliers: False
+  # clip-outliers: false             # Clip hot/dead pixels to the 1st-99th percentiles
+
 train-parameters:
-  max-time: "00:24:00:00"
+  max-time: "00:24:00:00"            # DD:HH:MM:SS, or null for no limit (default "00:06:00:00")
   max-epochs: 1000
-  patience: 100
-  batch-size: 4
-  number-grad-batches: 4
-  crop-size: [256, 256]
-  training-split: 0.9
-  use-direct-denoiser: True
-  direct-denoiser-loss: "MSE"
+  patience: 100                      # Epochs without improvement before stopping (default 50)
+  batch-size: 4                      
+  number-grad-batches: 4             # Effective batch size = batch-size x number-grad-batches
+  crop-size: [256, 256]              # Random training crops: [Y, X], or [Z, Y, X] in 3D
+  use-direct-denoiser: true          # Also trains a network that denoises in one pass (fast prediction)
+  direct-denoiser-loss: "MSE"        # "MSE" predicts the mean, "L1" the median
+  # training-split: 0.9              # Fraction of train-dir images used for training if val-dir is null
+  # free-bits: 0.0                   # Try 0.01 if the output is blank and the KL divergence is ~0
+  # lr-warmup-steps: 0               # Try 100 if training fails with NaNs
+  # learning-rate: 0.002
+
 hyper-parameters:
-  noise-direction: "x"
-  s-code-channels: 128
-  scale-initialisation: False
-  number-layers: 14
-  number-components: 8
-  discretised: False
+  # true: discretised logistic noise model for integer data, essential for dark or clipped images
+  discretised: true                  # <-- CHANGE to false for floating-point data (default false)
+  noise-direction: "x"               # <-- CHANGE: "x" rows, "y" columns, "z" depth, "none" uncorrelated
+  # number-components: 3             # Try 8 if noise remains in the output; fewer if training fails
+  # s-code-channels: 64
+  # number-layers: 8
+  # scale-initialisation: false      # Can stabilise training of larger networks
+
 memory:
-  precision: "32"
-  checkpointed: False
+  precision: "32"                    # Default "bf16-mixed" is lighter but slow on older GPUs
+  # checkpointed: true               # false trains faster but needs more GPU memory
   gpu: [0]
+  in-memory: true                    # Load all data into RAM for faster loading (default false)
+  # num-workers: null                # Data loading processes (null: CPUs - 1, at most 8)

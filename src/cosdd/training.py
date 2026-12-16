@@ -4,7 +4,6 @@ import yaml
 import os
 import argparse
 import warnings
-import math
 
 warnings.filterwarnings("ignore", ".*does not have many workers.*")
 
@@ -15,8 +14,23 @@ from pytorch_lightning.callbacks import EarlyStopping
 from pytorch_lightning.loggers import TensorBoardLogger
 
 from cosdd import utils
+from cosdd.data import DataModule, resolve_data_directories
 from cosdd.models.get_models import get_models
 from cosdd.models.hub import Hub
+
+
+class WarmupAwareEarlyStopping(EarlyStopping):
+    """Early stopping that ignores epochs before the learning-rate warm-up finishes.
+
+    While the model's `in_lr_warmup()` is true, no checks are run, so neither
+    the patience count nor the best score starts until the learning rate is at
+    its full value.
+    """
+
+    def _run_early_stopping_check(self, trainer):
+        if trainer.lightning_module.in_lr_warmup():
+            return
+        super()._run_early_stopping_check(trainer)
 
 
 def main():
@@ -33,58 +47,49 @@ def main():
     # Sets configuration options not given to defaults and checks given arguments
     cfg = utils.get_defaults(cfg)
 
-    print("Loading data...")
-    low_snr, _ = utils.load_data(
-        paths=cfg["data"]["paths"],
-        patterns=cfg["data"]["patterns"],
-        axes=cfg["data"]["axes"],
+    if cfg["data"]["train-dir"] is None:
+        parser.error('Set `data: train-dir` to the training data directories, e.g. "data/train/*"')
+    train_data_directories = resolve_data_directories(cfg["data"]["train-dir"])
+    if cfg["data"]["val-dir"] is not None:
+        val_data_directories = resolve_data_directories(cfg["data"]["val-dir"])
+    else:
+        val_data_directories = None
+
+    print("Preparing data...")
+    datamodule = DataModule(
+        train_data_directories=train_data_directories,
+        val_data_directories=val_data_directories,
         n_dimensions=cfg["data"]["number-dimensions"],
-    )
-    if cfg["data"]["patch-size"] is not None:
-        # Split data into non-overlapping patches
-        low_snr = utils.patchify(low_snr, patch_size=cfg["data"]["patch-size"])
-
-    # The loaded data is split into training and validation sets along the same axis, i.e. different images/volumes
-    # are used for training validation.
-    # If there are too few images for the chosen training/validation split (e.g. 0.9/0.1), individual images will
-    # have to be broken up into patches, and the patches randomly split into training/validation sets.
-    # This will try to do so automatically, but should be done manually by setting data: patch-size configuration option.
-    if math.ceil(cfg["train-parameters"]["training-split"] * len(low_snr)) == len(low_snr):
-        val_split = round(1 - cfg["train-parameters"]["training-split"], 3)
-        raise Exception(
-            f'Data of length: {len(low_snr)} cannot be split {cfg["train-parameters"]["training-split"]}/\
-              {val_split} train/validation along sample axis.'
-        )
-
-    if cfg["data"]["clip-outliers"]:
-        # To avoid outliers causing problems, clip data values outside of 1st and 99th percentiles
-        print("Clippping min...")
-        clip_min = utils.percentile(low_snr, 1)
-        print("Clippping max...")
-        clip_max = utils.percentile(low_snr, 99)
-        low_snr = [torch.clamp(l, clip_min, clip_max) for l in low_snr]
-
-    datamodule = utils.DataModule(
-        low_snr=low_snr,
-        batch_size=cfg["train-parameters"]["batch-size"],
-        rand_crop_size=cfg["train-parameters"]["crop-size"],
+        axes=cfg["data"]["axes"],
+        crop_size=cfg["train-parameters"]["crop-size"],
         train_split=cfg["train-parameters"]["training-split"],
+        batch_size=cfg["train-parameters"]["batch-size"],
+        discrete=cfg["hyper-parameters"]["discretised"],
+        clip=cfg["data"]["clip-outliers"],
+        num_workers=cfg["memory"]["num-workers"],
+        rounds_per_epoch=cfg["train-parameters"]["rounds-per-epoch"],
+        in_memory=cfg["memory"]["in-memory"],
     )
+    # Set up now to find the number of channels and the data's statistics
+    datamodule.setup("fit")
 
     # Load models
-    lvae, ar_decoder, s_decoder, direct_denoiser = get_models(cfg, low_snr[0].shape[0])
-
-    data_mean, data_std = utils.mean_std(low_snr)
+    lvae, ar_decoder, s_decoder, direct_denoiser = get_models(cfg, datamodule.n_channels)
 
     hub = Hub(
         vae=lvae,
         ar_decoder=ar_decoder,
         s_decoder=s_decoder,
         direct_denoiser=direct_denoiser,
-        data_mean=data_mean,
-        data_std=data_std,
+        data_mean=datamodule.data_mean,
+        data_std=datamodule.data_std,
+        data_min=datamodule.data_min,
+        data_max=datamodule.data_max,
         n_grad_batches=cfg["train-parameters"]["number-grad-batches"],
         checkpointed=cfg["memory"]["checkpointed"],
+        free_bits=cfg["train-parameters"]["free-bits"],
+        lr_warmup_steps=cfg["train-parameters"]["lr-warmup-steps"],
+        lr=cfg["train-parameters"]["learning-rate"],
     )
 
     checkpoint_path = os.path.join("checkpoints", cfg["model-name"])
@@ -94,7 +99,7 @@ def main():
         cfg["memory"]["gpu"] = [cfg["memory"]["gpu"]]
     if cfg["train-parameters"]["patience"] is not None:
         callbacks = [
-            EarlyStopping(patience=cfg["train-parameters"]["patience"], monitor="elbo/val")
+            WarmupAwareEarlyStopping(patience=cfg["train-parameters"]["patience"], monitor="elbo/val")
         ]
     else:
         callbacks = []

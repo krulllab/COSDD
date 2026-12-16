@@ -1,6 +1,6 @@
 import torch
 from torch import nn
-from torch.distributions import Categorical, Normal, MixtureSameFamily
+from torch.distributions import Categorical
 import numpy as np
 import matplotlib.pyplot as plt
 
@@ -17,9 +17,31 @@ class Rotate90(nn.Module):
         return x, s_code
 
 
-def sample_mixture_model(logweights, loc, scale):
-    px = MixtureSameFamily(Categorical(logits=logweights), Normal(loc, scale))
-    return px.sample()
+def sample_mixture_model(logweights, loc, scale, distribution="gaussian", bounds=None):
+    """Samples a mixture of Gaussians or logistics over the trailing component axis.
+
+    With `bounds` (min, max, num_vals), broadcastable against the samples, samples
+    are snapped to the nearest of the `num_vals` values from min to max. This samples
+    the discretised mixture exactly, as its edge bins take the tail mass beyond the bounds.
+    """
+    component = Categorical(logits=logweights).sample()[..., None]
+    loc = torch.gather(loc, -1, component)[..., 0]
+    scale = torch.gather(scale, -1, component)[..., 0]
+    if distribution == "gaussian":
+        sample = loc + scale * torch.randn_like(loc)
+    elif distribution == "logistic":
+        u = torch.rand_like(loc).clamp(torch.finfo(loc.dtype).tiny, 1 - torch.finfo(loc.dtype).eps)
+        sample = loc + scale * (torch.log(u) - torch.log1p(-u))
+    else:
+        raise ValueError(f"Unknown distribution {distribution!r}")
+    if bounds is not None:
+        data_min, data_max, num_vals = bounds
+        bin_width = (data_max - data_min) / (num_vals - 1)
+        index = torch.round((sample - data_min) / bin_width)
+        last = torch.as_tensor(num_vals - 1, dtype=index.dtype, device=index.device)
+        index = torch.minimum(torch.clamp(index, min=0), last)
+        sample = data_min + index * bin_width
+    return sample
 
 
 def interleave(tensor1, tensor2):
