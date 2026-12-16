@@ -9,4 +9,10 @@ data/**
 **._**
 **/lightning_logs/
 
+.venv/
+.pytest_cache/
 **DS_Store
+*.out
+*.json
+logs/*
+!logs/.gitkeep

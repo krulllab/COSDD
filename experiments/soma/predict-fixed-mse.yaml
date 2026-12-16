@@ -1,0 +1,15 @@
+model-name: "soma/fixed-vae/mse/"
+use-direct-denoiser: True
+data:
+  paths: "/home/benjamin.salmon/data/DeepCAD/soma_9/lowSNR"
+  patterns: "*.tif"
+  # Next to lowSNR, so outputs aren't globbed as data
+  save-path: "/home/benjamin.salmon/data/DeepCAD/soma_9/fixed-vae/mse"
+  axes: "SYX"
+  number-dimensions: 2
+  patch-size: null
+predict-parameters:
+  batch-size: 16
+memory:
+  precision: "bf16-mixed"
+  gpu: [0]

@@ -1,0 +1,58 @@
+[project]
+name = "cosdd"
+version = "0.1.0"
+description = "COSDD: unsupervised denoising for signal-dependent and correlated imaging noise"
+readme = "README.md"
+authors = [
+    { name = "Benjamin Salmon", email = "benjamin.salmon@manchester.ac.uk" }
+]
+requires-python = ">=3.10"
+dependencies = [
+    "joblib>=1.4",
+    "matplotlib>=3.9.4",
+    "numpy>=1.26",
+    "pytorch-lightning>=2.6.0",
+    "pyyaml>=6.0",
+    "scikit-image>=0.24.0",
+    "scikit-learn>=1.6.1",
+    "scipy>=1.13",
+    "tensorboard>=2.21.0",
+    "tifffile>=2024.8.30",
+    "torch>=2.8.0",
+    "torchvision>=0.23.0",
+    "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+czi = ["czifile"]
+raw = ["rawpy"]
+mri = ["nibabel"]
+
+[project.scripts]
+cosdd-train = "cosdd.train:main"
+cosdd-predict = "cosdd.predict:main"
+cosdd-evaluate = "cosdd.evaluate:main"
+
+[build-system]
+requires = ["uv_build>=0.12.21,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4.2",
+]
+notebooks = [
+    "jupyterlab>=4.5.11",
+]
+
+[tool.uv]
+default-groups = ["dev", "notebooks"]
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]

@@ -1,0 +1,15 @@
+model-name: "dendrite/fixed-vae/predicted/"
+use-direct-denoiser: False
+data:
+  paths: "/home/benjamin.salmon/data/DeepCAD/dendrite_11/lowSNR"
+  patterns: "*.tif"
+  # Next to lowSNR, so outputs aren't globbed as data
+  save-path: "/home/benjamin.salmon/data/DeepCAD/dendrite_11/fixed-vae/predicted"
+  axes: "SYX"
+  number-dimensions: 2
+  patch-size: null #[256, 256]
+predict-parameters:
+  batch-size: 4
+memory:
+  precision: "bf16-mixed"
+  gpu: [0]

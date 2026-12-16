@@ -1,0 +1,35 @@
+model-name: "dendrite/discrete/logistic/"
+data:
+  axes: "SYX"
+  number-dimensions: 2
+  train-dir: "./data/dendrite/lowSNR"
+train-parameters:
+  max-time: "00:24:00:00"
+  max-epochs: 30  # 5400 train images, 1350 batches/epoch, 337 steps per epoch
+  patience: null
+  batch-size: 4
+  number-grad-batches: 4
+  rounds-per-epoch: 1  # One crop per movie per round: 100 crops, 20 optimiser steps per epoch
+  crop-size: [256, 256]
+  use-direct-denoiser: true
+  direct-denoiser-loss: "MSE"
+  free-bits: 0
+  lr-warmup-steps: 100
+  learning-rate: 0.0003
+  # learning-rate: 0.002
+hyper-parameters:
+  noise-direction: "none"
+  s-code-channels: 128
+  scale-initialisation: false
+  number-layers: 8
+  number-components: 16
+  discretised: true
+  signal-decoder-discretised: false
+  movie-embedding-dim: 0  # zero turns it off
+  noise-distribution: "logistic"
+memory:
+  precision: "bf16-mixed"
+  checkpointed: false
+  gpu: [0]
+  num-workers: 8
+  in-memory: true

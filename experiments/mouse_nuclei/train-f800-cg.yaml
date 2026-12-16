@@ -1,0 +1,35 @@
+model-name: "mouse_nuclei/f800/continuous/gaussian/"
+data:
+  axes: "SYX"
+  number-dimensions: 2
+  train-dir: "./data/mouse_nuclei/quantised_images/f800"
+train-parameters:
+  max-time: "00:24:00:00"
+  max-epochs: 450  # 200*0.9=180 train images, 180/4=45 batches/epoch, 45//4=11 steps per epoch, 10k/11=909 epochs
+  patience: null
+  batch-size: 4
+  number-grad-batches: 4
+  rounds-per-epoch: 1  # One crop per movie per round: 100 crops, 20 optimiser steps per epoch
+  crop-size: [256, 256]
+  use-direct-denoiser: true
+  direct-denoiser-loss: "MSE"
+  free-bits: 0
+  lr-warmup-steps: 100
+  learning-rate: 0.0003
+  # learning-rate: 0.002
+hyper-parameters:
+  noise-direction: "none"
+  s-code-channels: 128
+  scale-initialisation: false
+  number-layers: 8
+  number-components: 8
+  discretised: false
+  signal-decoder-discretised: false
+  movie-embedding-dim: 0  # zero turns it off
+  noise-distribution: "gaussian"
+memory:
+  precision: "bf16-mixed"
+  checkpointed: false
+  gpu: [0]
+  num-workers: 1
+  in-memory: true

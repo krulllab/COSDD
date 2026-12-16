@@ -1,0 +1,15 @@
+model-name: "dendrite/discrete/logistic/"
+use-direct-denoiser: True
+data:
+  paths: "./data/dendrite/lowSNR"
+  patterns: "*.tif"
+  # Next to lowSNR, so outputs aren't globbed as data
+  save-path: "./data/dendrite/discrete/logistic"
+  axes: "SYX"
+  number-dimensions: 2
+  patch-size: null #[256, 256]
+predict-parameters:
+  batch-size: 4
+memory:
+  precision: "32"
+  gpu: [0]

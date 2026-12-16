@@ -1,0 +1,15 @@
+model-name: "mouse_nuclei/f800/discrete/logistic/"
+use-direct-denoiser: True
+data:
+  paths: "./data/mouse_nuclei/quantised_images/f800"
+  patterns: "*.tif"
+  # Next to lowSNR, so outputs aren't globbed as data
+  save-path: "./data/mouse_nuclei/quantised_images/f800/discrete/logistic"
+  axes: "SYX"
+  number-dimensions: 2
+  patch-size: [256, 256]
+predict-parameters:
+  batch-size: 4
+memory:
+  precision: "32"
+  gpu: [0]

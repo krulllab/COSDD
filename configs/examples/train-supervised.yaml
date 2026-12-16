@@ -1,0 +1,34 @@
+# Supervised baseline: cosdd-train-supervised configs/examples/train-supervised.yaml
+# Trains the UNet used as COSDD's direct denoiser with MSE against high SNR ground truth.
+# Predict with cosdd-predict as usual; outputs are in the ground truth's intensity units.
+model-name: "my_supervised_denoiser"
+data:
+  # One subdirectory of tifs per acquisition session
+  train-dir: "data/train/*"
+  # Ground truth mirroring train-dir: the same subdirectory names, file names and image shapes
+  train-gt-dir: "data/train-gt/*"
+  # Held-out sessions and their ground truth. Remove both to split each session's images by
+  # training-split instead
+  val-dir: "data/val/*"
+  val-gt-dir: "data/val-gt/*"
+  axes: "SYX"
+  number-dimensions: 2  # 1 to 3
+train-parameters:
+  max-time: "00:24:00:00"
+  max-epochs: 1000
+  patience: 100
+  batch-size: 4
+  number-grad-batches: 4
+  rounds-per-epoch: 1
+  crop-size: [256, 256]
+  training-split: 0.9
+  lr-warmup-steps: 0
+  learning-rate: 0.0003
+hyper-parameters:
+  # The UNet's size, matching a COSDD model's direct denoiser
+  s-code-channels: 128
+  number-layers: 14
+memory:
+  precision: "bf16-mixed"
+  checkpointed: False
+  gpu: [0]

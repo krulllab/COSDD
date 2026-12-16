@@ -1,0 +1,15 @@
+model-name: "soma/discrete/logistic"
+use-direct-denoiser: True
+data:
+  paths: "./data/soma/lowSNR"
+  patterns: "*.tif"
+  # Next to lowSNR, so outputs aren't globbed as data
+  save-path: "./data/soma/discrete/logistic"
+  axes: "SYX"
+  number-dimensions: 2
+  patch-size: null
+predict-parameters:
+  batch-size: 16
+memory:
+  precision: "bf16-mixed"
+  gpu: [0]

@@ -1,0 +1,44 @@
+model-name: "my_denoiser"
+data:
+  # One subdirectory of tifs per acquisition session
+  train-dir: "data/train/*"
+  # Held-out sessions. Remove to split each session's images by training-split instead
+  val-dir: "data/val/*"
+  axes: "SYX"
+  number-dimensions: 2
+train-parameters:
+  max-time: "00:24:00:00"
+  max-epochs: 1000
+  patience: 100
+  batch-size: 4
+  number-grad-batches: 4
+  rounds-per-epoch: 1
+  crop-size: [256, 256]
+  training-split: 0.9
+  use-direct-denoiser: True
+  direct-denoiser-loss: "MSE"
+  free-bits: 0.0
+  lr-warmup-steps: 0
+  learning-rate: 0.0003
+hyper-parameters:
+  noise-direction: "x"
+  s-code-channels: 128
+  scale-initialisation: False
+  number-layers: 14
+  number-components: 8
+  # AR decoder noise model: a mixture discretised to the data's integer values, or continuous
+  discretised: False
+  # Mixture components, "gaussian" or "logistic". Omit for logistic if discretised, else Gaussian
+  # noise-distribution: "logistic"
+  # Continuous models only: fit the AR decoder to integer data plus uniform noise one level wide
+  dequantise: False
+  # Signal decoder: MSE (False) or a discretised logistic's location, for data clipped by a high
+  # dark level (True, needs `discretised: True`). Omit for the same as `discretised`
+  # signal-decoder-discretised: False
+memory:
+  precision: "bf16-mixed"
+  checkpointed: False
+  gpu: [0]
+  # Load all data into memory on setup instead of reading each crop from disk. For data that
+  # fits in RAM; crops are then cheap, so few dataloader workers (num-workers: 0-2) are needed
+  in-memory: False
